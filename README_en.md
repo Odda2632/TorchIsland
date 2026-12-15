@@ -16,7 +16,8 @@ An LSPosed module (libxposed API 102) for HyperOS that turns the flashlight Supe
 - The expanded island is a tall card centered at the top of the screen. It uses the system `island_radius`, so its corners line up with the stock island outline.
 - The card hosts the stock `MiFlashlightLayout` from `miui.systemui.plugin`: the GL beam effect, the vertical seekbar, haptics and localized strings. The on/off button and the swipe-up hint are hidden.
 - Drag vertically to change brightness. Dragging to zero turns the torch off without rebuilding the island, so you can drag back up to turn it on again.
-- On torches without adjustable strength the island doesn't go blank: it shows the stock switch button, placed the same way as on the native full-screen flashlight page, so a tap still turns the torch off.
+- Tap anywhere on the expanded island to toggle the torch; if the island is still open after dragging to zero, a tap turns it back on at the previous brightness.
+- On torches without adjustable strength the island doesn't go blank: it shows the stock switch button, placed the same way as on the native full-screen flashlight page, so tapping the button or anywhere else on the island turns the torch off.
 - Swipe sideways or tap outside to collapse. Tapping inside the card no longer opens the full-screen flashlight page.
 - The status bar is no longer disabled while the flashlight UI is on screen.
 - If the island collapses while the torch is off, the flashlight notification is removed.

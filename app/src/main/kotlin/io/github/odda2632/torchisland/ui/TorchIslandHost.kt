@@ -12,11 +12,13 @@ import android.view.Gravity
 import android.view.LayoutInflater
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.view.ViewOutlineProvider
 import android.widget.FrameLayout
 import java.util.Collections
 import java.util.WeakHashMap
+import kotlin.math.abs
 
 internal object TorchIslandSpecs {
     const val ISLAND_WIDTH_DP = 216f
@@ -130,6 +132,8 @@ internal class TorchIslandHostView(
     private val createFlashlightLayout: (Context) -> View,
     private val dismissFlashlightLayout: (Int) -> Unit,
     private val isExpandedState: (View) -> Boolean,
+    private val onTapStart: (View) -> Unit,
+    private val onTap: (View, Float, Float) -> Unit,
     private val onReleaseTouch: () -> Unit,
     private val onCollapsedWithLayout: (View) -> Unit,
     private val onExpandedLayout: (View) -> Unit,
@@ -141,6 +145,12 @@ internal class TorchIslandHostView(
     private val targetWidthPx = TorchIslandSpecs.dp(pluginContext, TorchIslandSpecs.ISLAND_WIDTH_DP)
     private val targetHeightPx = TorchIslandSpecs.dp(pluginContext, TorchIslandSpecs.ISLAND_HEIGHT_DP)
     private val cornerRadiusPx = TorchIslandSpecs.cornerRadiusPx(pluginContext)
+    private val touchSlop = ViewConfiguration.get(pluginContext).scaledTouchSlop
+    private val longPressTimeout = ViewConfiguration.getLongPressTimeout()
+    private var tapCandidate = false
+    private var tapDownX = 0f
+    private var tapDownY = 0f
+    private var tapDownTime = 0L
 
     private var activeFlashlightLayout: View? = null
     private var collapseNotifiedForCurrentAttach = false
@@ -169,12 +179,48 @@ internal class TorchIslandHostView(
     }
 
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
-        val handled = super.dispatchTouchEvent(ev)
         val action = ev.actionMasked
+        var isTap = false
+        when (action) {
+            MotionEvent.ACTION_DOWN -> {
+                tapCandidate = true
+                tapDownX = ev.x
+                tapDownY = ev.y
+                tapDownTime = ev.eventTime
+                activeFlashlightLayout?.let(onTapStart)
+            }
+            MotionEvent.ACTION_POINTER_DOWN -> tapCandidate = false
+            MotionEvent.ACTION_MOVE -> {
+                if (tapCandidate &&
+                    (abs(ev.x - tapDownX) > touchSlop || abs(ev.y - tapDownY) > touchSlop)
+                ) {
+                    tapCandidate = false
+                }
+            }
+            MotionEvent.ACTION_UP -> {
+                isTap = tapCandidate &&
+                    ev.eventTime - tapDownTime <= longPressTimeout &&
+                    abs(ev.x - tapDownX) <= touchSlop &&
+                    abs(ev.y - tapDownY) <= touchSlop
+                tapCandidate = false
+            }
+            MotionEvent.ACTION_CANCEL -> tapCandidate = false
+        }
+        val handled = super.dispatchTouchEvent(ev)
+        if (action == MotionEvent.ACTION_UP && isTap) {
+            activeFlashlightLayout?.let { layout -> onTap(layout, ev.rawX, ev.rawY) }
+        }
         if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
             onReleaseTouch()
         }
         return handled
+    }
+
+    // The expanded flashlight island treats blank areas as part of the toggle target too. Consuming
+    // touches here keeps them from bubbling to DynamicIslandContentView's click handler, so the host
+    // still receives ACTION_MOVE/ACTION_UP and can distinguish a tap from a brightness drag.
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        return activeFlashlightLayout != null || super.onTouchEvent(event)
     }
 
     override fun onAttachedToWindow() {

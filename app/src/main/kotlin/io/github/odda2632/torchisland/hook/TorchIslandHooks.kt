@@ -46,6 +46,8 @@ internal class TorchIslandHooks(
     private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
     private val controllerByLayout = Collections.synchronizedMap(WeakHashMap<View, Any>())
     private val dragStates = Collections.synchronizedMap(WeakHashMap<Any, DragState>())
+    private val switchViewsByLayout = Collections.synchronizedMap(WeakHashMap<View, View>())
+    private val tapStartTorchOn = Collections.synchronizedMap(WeakHashMap<View, Boolean>())
 
     @Volatile
     private var latestTouchInteractorRef: WeakReference<Any>? = null
@@ -60,6 +62,7 @@ internal class TorchIslandHooks(
         var draggedToZero: Boolean = false
         var touchedZeroInGesture: Boolean = false
         var preserveNotificationUntilMs: Long = 0L
+        var lastNonZeroStrength: Float = 0f
     }
 
     fun installSystemUi(
@@ -420,8 +423,12 @@ internal class TorchIslandHooks(
                     val savedStrength = (manager?.let {
                         targets.managerGetLogicStrengthMethod.invoke(it) as? Float
                     }) ?: targets.controllerLogicProgressField.getFloat(controller)
-                    if (ui != null && savedStrength > 0f) {
-                        targets.uiSetProgressMethod.invoke(ui, savedStrength.coerceIn(0.15f, 1.0f))
+                    if (savedStrength > 0f) {
+                        val strength = savedStrength.coerceIn(MIN_TORCH_STRENGTH, 1f)
+                        dragStates.getOrPut(controller) { DragState() }.lastNonZeroStrength = strength
+                        if (ui != null) {
+                            targets.uiSetProgressMethod.invoke(ui, strength)
+                        }
                     }
                 }
             }
@@ -472,6 +479,7 @@ internal class TorchIslandHooks(
                 // Do not erase touchedZeroInGesture here. The off notification callback is asynchronous
                 // and may arrive after the first upward progress update.
                 state.draggedToZero = false
+                state.lastNonZeroStrength = percentage.coerceIn(MIN_TORCH_STRENGTH, 1f)
             }
             // Keep the \"torch is on\" bookkeeping in sync: dragging to 0 switches the torch off directly,
             // and MiFlashlightController.onStop relies on this flag to drop the island notification.
@@ -601,6 +609,7 @@ internal class TorchIslandHooks(
             val switchView = targets.controllerGetSwitchLottieMethod.invoke(controller) as? View
             if (layout != null && switchView != null) {
                 applyFallbackSwitchLayout(layout, switchView)
+                switchViewsByLayout[layout] = switchView
             }
             // The island only exists while the torch is on; stock would have set this from the torch
             // callback already, but a first tap before that callback arrives must still turn it off.
@@ -779,6 +788,12 @@ internal class TorchIslandHooks(
             isExpandedState = { view ->
                 isAncestorExpanded(targets, view)
             },
+            onTapStart = { layout ->
+                tapStartTorchOn[layout] = isTorchOn(layout)
+            },
+            onTap = { layout, rawX, rawY ->
+                handleIslandTap(targets, layout, rawX, rawY)
+            },
             onReleaseTouch = {
                 resetLatestExpandedPress(targets)
             },
@@ -800,6 +815,65 @@ internal class TorchIslandHooks(
         )
         hostViewsByKey[key] = host
         return host
+    }
+
+    private fun handleIslandTap(targets: PluginTargets, layout: View, rawX: Float, rawY: Float) {
+        if (fallbackSwitchMode) {
+            val switchView = switchViewsByLayout[layout]
+            if (switchView == null) {
+                logInfo("tap-to-toggle: fallback switch unavailable")
+                return
+            }
+            if (switchView.visibility == View.VISIBLE && isPointInsideView(switchView, rawX, rawY)) {
+                // The stock switch has its own click listener; let it toggle once instead of twice.
+                return
+            }
+            logInfo("tap-to-toggle: forwarding tap to fallback switch")
+            runCatching { switchView.performClick() }
+                .onFailure { t -> logError("Failed to click fallback torch switch", t) }
+            return
+        }
+        val controller = controllerByLayout[layout] ?: return
+        val wasOn = tapStartTorchOn.remove(layout) ?: isTorchOn(layout)
+        if (wasOn) {
+            logInfo("tap-to-toggle: turning torch off")
+            runCatching { targets.controllerSetFlashlightStatusMethod.invoke(controller, 0f) }
+                .onFailure { t -> logError("Failed to turn torch off from island tap", t) }
+        } else {
+            val strength = restoreTorchStrength(targets, controller)
+            logInfo("tap-to-toggle: turning torch on strength=$strength")
+            runCatching { targets.controllerSetFlashlightStatusMethod.invoke(controller, strength) }
+                .onFailure { t -> logError("Failed to turn torch on from island tap", t) }
+        }
+    }
+
+    private fun isTorchOn(layout: View): Boolean {
+        return runCatching {
+            android.provider.Settings.Global.getInt(
+                layout.context.contentResolver,
+                SETTING_TORCH_ON,
+                0,
+            ) == 1
+        }.getOrDefault(false)
+    }
+
+    private fun isPointInsideView(view: View, rawX: Float, rawY: Float): Boolean {
+        if (view.width <= 0 || view.height <= 0) return false
+        val location = IntArray(2)
+        view.getLocationOnScreen(location)
+        return rawX >= location[0] && rawX < location[0] + view.width &&
+            rawY >= location[1] && rawY < location[1] + view.height
+    }
+
+    private fun restoreTorchStrength(targets: PluginTargets, controller: Any): Float {
+        val remembered = dragStates[controller]?.lastNonZeroStrength ?: 0f
+        if (remembered > 0f) return remembered.coerceIn(MIN_TORCH_STRENGTH, 1f)
+        val manager = runCatching { targets.controllerManagerField.get(controller) }.getOrNull()
+        val saved = manager?.let {
+            runCatching { targets.managerGetLogicStrengthMethod.invoke(it) as? Float }.getOrNull()
+        } ?: runCatching { targets.controllerLogicProgressField.getFloat(controller) }.getOrNull()
+        if (saved != null && saved > 0f) return saved.coerceIn(MIN_TORCH_STRENGTH, 1f)
+        return DEFAULT_TORCH_STRENGTH
     }
 
     private fun isIslandCurrentlyExpanded(targets: PluginTargets, contentView: View?): Boolean {
@@ -1022,6 +1096,8 @@ internal class TorchIslandHooks(
         fakeViewsByKey.clear()
         controllerByLayout.clear()
         dragStates.clear()
+        switchViewsByLayout.clear()
+        tapStartTorchOn.clear()
         latestTouchInteractorRef = null
     }
 
@@ -1034,5 +1110,7 @@ internal class TorchIslandHooks(
         const val OP_RESEND = 2
         const val TORCH_GESTURE_SETTLE_MS = 900L
         const val DEFAULT_TOUCH_SLOP_PX = 24f
+        const val MIN_TORCH_STRENGTH = 0.15f
+        const val DEFAULT_TORCH_STRENGTH = 0.5f
     }
 }
