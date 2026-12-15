@@ -1,0 +1,156 @@
+name: Build and Release
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Release version without the v prefix (for example, 0.2.0). Leave empty to build only.'
+        required: false
+        type: string
+      prerelease:
+        description: Mark the release as a prerelease
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Prepare version metadata
+        id: meta
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_PRERELEASE: ${{ inputs.prerelease }}
+        run: |
+          set -euo pipefail
+          version_code=$(git rev-list --count HEAD)
+          publish=false
+          prerelease=false
+          if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
+            version="${GITHUB_REF_NAME#v}"
+            publish=true
+            if [[ "$version" == *-* ]]; then prerelease=true; fi
+          elif [[ -n "${INPUT_VERSION:-}" ]]; then
+            version="${INPUT_VERSION#v}"
+            publish=true
+            prerelease="${INPUT_PRERELEASE:-false}"
+          else
+            version="0.2.0-dev.${GITHUB_RUN_NUMBER}"
+          fi
+          {
+            echo "version_code=$version_code"
+            echo "version_name=$version"
+            echo "artifact_name=TorchIsland-${version}.apk"
+            echo "publish=$publish"
+            echo "prerelease=$prerelease"
+          } >> "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - uses: android-actions/setup-android@v4.0.4
+        with:
+          packages: platform-tools
+
+      - name: Install Android SDK
+        run: sdkmanager 'platforms;android-37.0' 'build-tools;37.0.0'
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Restore fixed signing key
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          for secret in KEYSTORE_BASE64 KEYSTORE_PASSWORD KEY_ALIAS KEY_PASSWORD; do
+            if [[ -z "${!secret}" ]]; then
+              echo "::error::Missing signing secret: $secret"
+              exit 1
+            fi
+          done
+          umask 077
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/torchisland-release.jks"
+
+      - name: Build signed release APK
+        env:
+          TORCHISLAND_KEYSTORE_PATH: ${{ runner.temp }}/torchisland-release.jks
+          TORCHISLAND_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          TORCHISLAND_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          TORCHISLAND_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          VERSION_CODE: ${{ steps.meta.outputs.version_code }}
+          VERSION_NAME: ${{ steps.meta.outputs.version_name }}
+        run: |
+          set -euo pipefail
+          ./gradlew --no-daemon --build-cache :app:lintRelease :app:assembleRelease \
+            -PtorchIslandVersionCode="$VERSION_CODE" \
+            -PtorchIslandVersionName="$VERSION_NAME"
+
+      - name: Verify fixed signer and package APK
+        env:
+          ARTIFACT_NAME: ${{ steps.meta.outputs.artifact_name }}
+          EXPECTED_SIGNER_SHA256: 4cf73650ce27deb5f8c818e390ddf92793eb471d2be2a95a47a35c202a752d16
+        run: |
+          set -euo pipefail
+          apk=app/build/outputs/apk/release/app-release.apk
+          verifying="$ANDROID_HOME/build-tools/37.0.0/apksigner"
+          "$verifying" verify --verbose --print-certs "$apk"
+          actual=$("$verifying" verify --print-certs "$apk" | awk -F': ' '/certificate SHA-256 digest:/ {print $NF; exit}')
+          if [[ "${actual,,}" != "${EXPECTED_SIGNER_SHA256,,}" ]]; then
+            echo "::error::APK signer is $actual, expected $EXPECTED_SIGNER_SHA256"
+            exit 1
+          fi
+          mkdir -p dist
+          cp "$apk" "dist/$ARTIFACT_NAME"
+          cd dist
+          sha256sum "$ARTIFACT_NAME" > "$ARTIFACT_NAME.sha256"
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v7
+        with:
+          path: dist/*
+          archive: false
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Remove signing key
+        if: always()
+        run: rm -f "$RUNNER_TEMP/torchisland-release.jks"
+
+      - name: Publish GitHub Release
+        if: steps.meta.outputs.publish == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.meta.outputs.version_name }}
+          PRERELEASE: ${{ steps.meta.outputs.prerelease }}
+        run: |
+          set -euo pipefail
+          tag="v$VERSION"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release delete "$tag" --yes --cleanup-tag || true
+          fi
+          args=("$tag" dist/* --target "$GITHUB_SHA" --title "TorchIsland $VERSION" --generate-notes)
+          if [[ "$PRERELEASE" == "true" ]]; then
+            args+=(--prerelease)
+          fi
+          gh release create "${args[@]}"
