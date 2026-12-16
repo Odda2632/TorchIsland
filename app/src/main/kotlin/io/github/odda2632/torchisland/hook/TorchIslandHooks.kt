@@ -63,6 +63,9 @@ internal class TorchIslandHooks(
         var touchedZeroInGesture: Boolean = false
         var preserveNotificationUntilMs: Long = 0L
         var lastNonZeroStrength: Float = 0f
+        // Torch was toggled from this island. The stock on/off callbacks can arrive long after
+        // the UI animation ends, so keep notification reposts suppressed until the island is gone.
+        var toggledFromIsland: Boolean = false
     }
 
     fun installSystemUi(
@@ -397,6 +400,8 @@ internal class TorchIslandHooks(
                 // onStart() marks "full screen flashlight is showing". For the island that flag would make
                 // ToggleChangeReceiver ignore close requests, so the notification could never be removed.
                 clearFlashlightShowFlag(layout?.context)
+                clearFlashlightLayoutBackground(layout)
+                clearTextureViewOpacity(layout)
             }
             result
         }
@@ -410,6 +415,7 @@ internal class TorchIslandHooks(
             )
             if (TorchIslandRegistry.isIslandLayout(layout) && layout != null) {
                 clearFlashlightLayoutBackground(layout)
+                clearTextureViewOpacity(layout)
                 val needAnim = targets.layoutIsNeedAnimMethod.invoke(layout) as? Boolean ?: true
                 if (!needAnim) {
                     // Without MiFlashlightLayout's alpha/blur show animation, onAnimEnd() never runs,
@@ -475,6 +481,7 @@ internal class TorchIslandHooks(
             if (percentage <= 0.0f) {
                 // Both dragging to zero and tapping the island off keep the island open and must
                 // suppress the stock notification callbacks that would rebuild its layout.
+                state.toggledFromIsland = true
                 state.draggedToZero = true
                 state.touchedZeroInGesture = true
             } else if (percentage > 0.0f) {
@@ -715,6 +722,15 @@ internal class TorchIslandHooks(
         }
     }
 
+    private fun clearTextureViewOpacity(view: View?) {
+        when (view) {
+            is TextureView -> if (view.isOpaque) view.isOpaque = false
+            is ViewGroup -> for (i in 0 until view.childCount) {
+                clearTextureViewOpacity(view.getChildAt(i))
+            }
+        }
+    }
+
     private fun isInsideIslandLayout(view: View?): Boolean {
         var current: View? = view
         while (current != null) {
@@ -788,6 +804,7 @@ internal class TorchIslandHooks(
                 // mi_flashlight_layout.xml paints flashlight_background_press_black on its root. Clear it
                 // before the view can draw even one frame, not only later in the showView hook.
                 clearFlashlightLayoutBackground(layout)
+                clearTextureViewOpacity(layout)
                 logInfo("created MiFlashlightLayout hash=${System.identityHashCode(layout)}")
                 layout
             },
@@ -820,7 +837,11 @@ internal class TorchIslandHooks(
                 findContentView(layout)?.let { contentView ->
                     updateOutsideTapMonitor(targets, contentView, false)
                 }
-                if (isTorchTurnedOffForLayout(targets, layout)) {
+                val torchOff = isTorchTurnedOffForLayout(targets, layout)
+                if (!torchOff) {
+                    clearDragToZero()
+                }
+                if (torchOff) {
                     sendCloseFlashlightIslandBroadcast(layout.context)
                 }
             },
@@ -997,7 +1018,8 @@ internal class TorchIslandHooks(
         synchronized(dragStates) {
             var protected = false
             dragStates.values.forEach { state ->
-                if (state.draggedToZero ||
+                if (state.toggledFromIsland ||
+                    state.draggedToZero ||
                     (state.isDragging && state.touchedZeroInGesture) ||
                     state.preserveNotificationUntilMs > now
                 ) {
@@ -1017,6 +1039,7 @@ internal class TorchIslandHooks(
                 it.draggedToZero = false
                 it.touchedZeroInGesture = false
                 it.preserveNotificationUntilMs = 0L
+                it.toggledFromIsland = false
             }
         }
     }
