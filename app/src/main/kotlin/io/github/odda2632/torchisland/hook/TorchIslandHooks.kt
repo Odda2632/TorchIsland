@@ -476,6 +476,14 @@ internal class TorchIslandHooks(
                 state.draggedToZero = true
                 state.touchedZeroInGesture = true
             } else if (percentage > 0.0f) {
+                if (state.draggedToZero || state.touchedZeroInGesture) {
+                    // Tapping the island to turn the torch back on after dragging to zero is not a
+                    // gesture, so DragState cannot tell the async torch-on callback to stay quiet.
+                    // Keep suppressing the repost for the settle window, otherwise the stock
+                    // controller republishes the notification and rebuilds MiFlashlightLayout.
+                    state.preserveNotificationUntilMs =
+                        System.currentTimeMillis() + TORCH_GESTURE_SETTLE_MS
+                }
                 // Do not erase touchedZeroInGesture here. The off notification callback is asynchronous
                 // and may arrive after the first upward progress update.
                 state.draggedToZero = false
