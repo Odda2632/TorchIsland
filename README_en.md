@@ -79,6 +79,8 @@ Hooks only act on the flashlight island. Other islands keep their stock behavior
 
 Logs use the tag `TorchIsland` in the LSPosed log.
 
+A fuller write-up of the reverse-engineering results (class/member map, island lifecycle, shared state, the stock behaviour each hook works around and what is still unverified) lives in [`docs/hyperos-island-notes.md`](docs/hyperos-island-notes.md).
+
 ## Limitations
 
 - Hook targets are resolved by class and method name. A HyperOS update that renames or reshapes them will break the module until the resolver is updated.

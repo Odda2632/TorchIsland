@@ -79,6 +79,8 @@ Release 包开启了代码压缩。如果设置了 `TORCHISLAND_KEYSTORE_PATH`�
 
 日志写入 LSPosed 日志，标签为 `TorchIsland`。
 
+更完整的逆向分析结果（类和成员清单、超级岛生命周期、共享状态、各 Hook 绕开的原生行为、尚未确认的点）见 [`docs/hyperos-island-notes.md`](docs/hyperos-island-notes.md)。
+
 ## 已知限制
 
 - Hook 目标按类名和方法名解析。如果 HyperOS 更新后改了名字或签名，模块会失效，需要更新解析逻辑后才能恢复。

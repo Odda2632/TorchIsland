@@ -23,10 +23,14 @@ app/src/main/
     java_init.list                entry class, must match TorchIslandModule's FQCN
     module.prop                   minApiVersion/targetApiVersion=102, autoHotReload, staticScope
     scope.list                    com.android.systemui only
+docs/hyperos-island-notes.md      summary of the ROM analysis: classes, flow, shared state, unknowns
 re-hyperos/                       local reverse engineering notes + decompiled evidence (gitignored)
 ```
 
-`re-hyperos/` is gitignored and may not exist. When it does, `re-hyperos/README.md` explains why each hook exists and cites the decompiled sources under `re-hyperos/evidence/`. Read it before changing hook behavior. Never commit it, and never copy decompiled Xiaomi code into `app/`.
+Read `docs/hyperos-island-notes.md` first: it records the class/member map, the island lifecycle and the stock
+behaviours each hook works around, including which findings are still unverified.
+
+`re-hyperos/` is gitignored and may not exist. When it does, `re-hyperos/README.md` explains why each hook exists and cites the decompiled sources under `re-hyperos/evidence/`. Never commit it, and never copy decompiled Xiaomi code into `app/` or into the committed docs.
 
 ## Build and verify
 
