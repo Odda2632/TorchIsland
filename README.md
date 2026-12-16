@@ -24,7 +24,7 @@
 
 ## 环境要求
 
-- 带超级岛的 HyperOS。已在 `OS4.0.24.0.XFRCNXM` 和 `OS4.0.4.0.XBLCNXM`（Android 17 / SDK 37）上测试，其他版本未经测试。
+- 带超级岛的 HyperOS
 - Root，以及支持现代 libxposed API 102 的 LSPosed。
 - 手电筒支持多级亮度（`FLASH_INFO_STRENGTH_MAXIMUM_LEVEL >= 100`）时提供亮度滑条；不支持时岛里显示原生开关按钮。
 
