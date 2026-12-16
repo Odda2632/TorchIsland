@@ -101,13 +101,13 @@ internal class TorchIslandHooks(
                     val isOpen = chain.getArg(0) as Boolean
                     val op = chain.getArg(1) as Int
                     val user = chain.getArg(2)
-                    // Once this gesture has crossed zero, both the delayed torch-off callback and the
-                    // immediate torch-on callback must stay inside the existing island. Otherwise the
-                    // stock controller republishes the flashlight notification while the finger is still
-                    // moving upward, which destroys and recreates MiFlashlightLayout.
-                    if (op == 0 || op == 1) {
+                    // After the torch has been toggled off inside the island, the delayed torch-off
+                    // callback and the torch-on callback (including operation 2 "resend") must stay
+                    // inside the existing island. Otherwise the stock controller republishes the
+                    // flashlight notification, destroying and recreating MiFlashlightLayout.
+                    if (op != OP_SUPPRESS) {
                         logInfo("suppress flashlight notification operation=$op after zero crossing")
-                        return@install chain.proceed(arrayOf(isOpen, 3, user))
+                        return@install chain.proceed(arrayOf(isOpen, OP_SUPPRESS, user))
                     }
                 }
                 chain.proceed()
@@ -472,7 +472,9 @@ internal class TorchIslandHooks(
             }
             val percentage = chain.getArg(0) as Float
             val state = dragStates.getOrPut(controller) { DragState() }
-            if (state.isDragging && percentage <= 0.0f) {
+            if (percentage <= 0.0f) {
+                // Both dragging to zero and tapping the island off keep the island open and must
+                // suppress the stock notification callbacks that would rebuild its layout.
                 state.draggedToZero = true
                 state.touchedZeroInGesture = true
             } else if (percentage > 0.0f) {
@@ -783,6 +785,9 @@ internal class TorchIslandHooks(
                 val manager = PluginTargetResolver.resolveFlashlightManager(targets)
                     ?: error("MiFlashlightManager unavailable in PluginComponent")
                 val layout = targets.getMiFlashlightLayoutMethod.invoke(manager, context, false) as View
+                // mi_flashlight_layout.xml paints flashlight_background_press_black on its root. Clear it
+                // before the view can draw even one frame, not only later in the showView hook.
+                clearFlashlightLayoutBackground(layout)
                 logInfo("created MiFlashlightLayout hash=${System.identityHashCode(layout)}")
                 layout
             },
@@ -1116,6 +1121,7 @@ internal class TorchIslandHooks(
         const val ACTION_TOGGLE_FLASHLIGHT = "miui.systemui.action.ACTION_TOGGLE_FLASHLIGHT"
         const val OP_CANCEL = 0
         const val OP_RESEND = 2
+        const val OP_SUPPRESS = 3
         const val TORCH_GESTURE_SETTLE_MS = 900L
         const val DEFAULT_TOUCH_SLOP_PX = 24f
         const val MIN_TORCH_STRENGTH = 0.15f
