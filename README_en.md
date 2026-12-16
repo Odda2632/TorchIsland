@@ -24,7 +24,7 @@ An LSPosed module (libxposed API 102) for HyperOS that turns the flashlight Supe
 
 ## Requirements
 
-- HyperOS with Super Island. Tested on `OS4.0.24.0.XFRCNXM` and `OS4.0.4.0.XBLCNXM` (Android 17 / SDK 37). Other builds may work but have not been tested.
+- HyperOS with Super Island.
 - Root and an LSPosed build that supports the modern libxposed API 102.
 - A torch with adjustable strength (`FLASH_INFO_STRENGTH_MAXIMUM_LEVEL >= 100`) for the brightness slider. Without it, the island shows the stock switch button instead.
 
